@@ -1,0 +1,347 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Flask + Three.js Memory Game</title>
+
+    <!-- Bootstrap CSS -->
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+</head>
+<body>
+
+    <nav class="navbar navbar-dark bg-dark">
+        <div class="container-fluid">
+            <span class="navbar-brand mb-0 h1">3D Memory Game</span>
+        </div>
+    </nav>
+
+    <div class="container mt-4">
+
+        <div class="row mb-3">
+            <div class="col-12 col-md-4 mb-2">
+                <div class="card text-center">
+                    <div class="card-body py-2">
+                        <div class="text-muted small">Moves</div>
+                        <div id="moves-count" class="fs-4 fw-bold">0</div>
+                    </div>
+                </div>
+            </div>
+            <div class="col-12 col-md-4 mb-2">
+                <div class="card text-center">
+                    <div class="card-body py-2">
+                        <div class="text-muted small">Matches</div>
+                        <div id="matches-count" class="fs-4 fw-bold">0 / 8</div>
+                    </div>
+                </div>
+            </div>
+            <div class="col-12 col-md-4 mb-2">
+                <div class="card text-center">
+                    <div class="card-body py-2">
+                        <div class="text-muted small">Time</div>
+                        <div id="timer-count" class="fs-4 fw-bold">0s</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="row">
+            <div class="col-12">
+                <div class="card">
+                    <div class="card-header d-flex justify-content-between align-items-center">
+                        <span>Game Board</span>
+                        <button id="btn-restart" class="btn btn-sm btn-primary">Restart</button>
+                    </div>
+                    <div class="card-body p-0">
+                        <div id="three-container" class="w-100" style="height: 560px;"></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="row mt-3 mb-4">
+            <div class="col-12">
+                <div id="win-banner" class="alert alert-success d-none" role="alert">
+                    🎉 You won! Solved in <span id="win-moves"></span> moves and <span id="win-time"></span> seconds.
+                </div>
+                <p class="text-muted">Click a card to flip it. Match pairs by symbol/color. Find all 8 pairs to win.</p>
+            </div>
+        </div>
+    </div>
+
+    <!-- Bootstrap JS bundle -->
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+
+    <!-- Three.js -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+
+    <script>
+        // ---------- Config ----------
+        const GRID_COLS = 4;
+        const GRID_ROWS = 4;
+        const TOTAL_PAIRS = (GRID_COLS * GRID_ROWS) / 2;
+        const CARD_SIZE = 1.4;
+        const CARD_GAP = 0.25;
+        const CARD_DEPTH = 0.12;
+
+        const SYMBOL_COLORS = [
+            0xe63946, 0xf1a208, 0xf4d35e, 0x2a9d8f,
+            0x264653, 0x8338ec, 0x3a86ff, 0xff006e
+        ];
+
+        // ---------- State ----------
+        let scene, camera, renderer, container;
+        let cards = [];
+        let flippedCards = [];
+        let matchedCount = 0;
+        let moves = 0;
+        let lockBoard = false;
+        let timerInterval = null;
+        let secondsElapsed = 0;
+        let gameStarted = false;
+
+        const raycaster = new THREE.Raycaster();
+        const mouse = new THREE.Vector2();
+
+        // ---------- Init ----------
+        function init() {
+            container = document.getElementById('three-container');
+
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0xf8f9fa);
+
+            camera = new THREE.PerspectiveCamera(
+                50,
+                container.clientWidth / container.clientHeight,
+                0.1,
+                1000
+            );
+            camera.position.set(0, -1, 9);
+            camera.lookAt(0, 0, 0);
+
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(container.clientWidth, container.clientHeight);
+            container.appendChild(renderer.domElement);
+
+            const ambientLight = new THREE.AmbientLight(0xffffff, 0.7);
+            scene.add(ambientLight);
+
+            const dirLight = new THREE.DirectionalLight(0xffffff, 0.8);
+            dirLight.position.set(3, 5, 6);
+            scene.add(dirLight);
+
+            buildBoard();
+
+            container.addEventListener('click', onCardClick);
+            window.addEventListener('resize', onWindowResize);
+            document.getElementById('btn-restart').addEventListener('click', restartGame);
+
+            animate();
+        }
+
+        // ---------- Board setup ----------
+        function buildBoard() {
+            // Clear existing cards
+            cards.forEach(c => scene.remove(c.mesh));
+            cards = [];
+            flippedCards = [];
+            matchedCount = 0;
+            moves = 0;
+            lockBoard = false;
+            gameStarted = false;
+            secondsElapsed = 0;
+            clearInterval(timerInterval);
+
+            updateHUD();
+            document.getElementById('timer-count').textContent = '0s';
+            document.getElementById('win-banner').classList.add('d-none');
+
+            // Build shuffled color pairs
+            let values = [];
+            for (let i = 0; i < TOTAL_PAIRS; i++) {
+                values.push(i, i);
+            }
+            values = shuffle(values);
+
+            const totalWidth = GRID_COLS * (CARD_SIZE + CARD_GAP) - CARD_GAP;
+            const totalHeight = GRID_ROWS * (CARD_SIZE + CARD_GAP) - CARD_GAP;
+            const startX = -totalWidth / 2 + CARD_SIZE / 2;
+            const startY = totalHeight / 2 - CARD_SIZE / 2;
+
+            let idx = 0;
+            for (let row = 0; row < GRID_ROWS; row++) {
+                for (let col = 0; col < GRID_COLS; col++) {
+                    const value = values[idx];
+                    const x = startX + col * (CARD_SIZE + CARD_GAP);
+                    const y = startY - row * (CARD_SIZE + CARD_GAP);
+
+                    const card = createCard(value, x, y);
+                    cards.push(card);
+                    scene.add(card.mesh);
+                    idx++;
+                }
+            }
+        }
+
+        function createCard(value, x, y) {
+            const geometry = new THREE.BoxGeometry(CARD_SIZE, CARD_SIZE, CARD_DEPTH);
+
+            const backMaterial = new THREE.MeshStandardMaterial({ color: 0x495057 });
+            const faceMaterial = new THREE.MeshStandardMaterial({ color: SYMBOL_COLORS[value] });
+            const edgeMaterial = new THREE.MeshStandardMaterial({ color: 0x343a40 });
+
+            // Order: +x, -x, +y, -y, +z (front/face), -z (back)
+            const materials = [
+                edgeMaterial, edgeMaterial,
+                edgeMaterial, edgeMaterial,
+                faceMaterial, backMaterial
+            ];
+
+            const mesh = new THREE.Mesh(geometry, materials);
+            mesh.position.set(x, y, 0);
+            mesh.rotation.y = Math.PI; // start showing back
+
+            return {
+                mesh,
+                value,
+                isFlipped: false,
+                isMatched: false,
+                animating: false
+            };
+        }
+
+        // ---------- Interaction ----------
+        function onCardClick(event) {
+            if (lockBoard) return;
+
+            const rect = renderer.domElement.getBoundingClientRect();
+            mouse.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+            mouse.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
+
+            raycaster.setFromCamera(mouse, camera);
+            const meshes = cards.map(c => c.mesh);
+            const intersects = raycaster.intersectObjects(meshes);
+
+            if (intersects.length === 0) return;
+
+            const clickedMesh = intersects[0].object;
+            const card = cards.find(c => c.mesh === clickedMesh);
+
+            if (!card || card.isFlipped || card.isMatched || card.animating) return;
+
+            if (!gameStarted) {
+                startTimer();
+                gameStarted = true;
+            }
+
+            flipCard(card, true);
+            flippedCards.push(card);
+
+            if (flippedCards.length === 2) {
+                moves++;
+                updateHUD();
+                lockBoard = true;
+                checkMatch();
+            }
+        }
+
+        function flipCard(card, showFace) {
+            card.isFlipped = showFace;
+            card.animating = true;
+
+            const targetY = showFace ? 0 : Math.PI;
+            const startY = card.mesh.rotation.y;
+            const duration = 250;
+            const startTime = performance.now();
+
+            function step(now) {
+                const t = Math.min((now - startTime) / duration, 1);
+                card.mesh.rotation.y = startY + (targetY - startY) * easeInOutQuad(t);
+                if (t < 1) {
+                    requestAnimationFrame(step);
+                } else {
+                    card.animating = false;
+                }
+            }
+            requestAnimationFrame(step);
+        }
+
+        function checkMatch() {
+            const [first, second] = flippedCards;
+
+            if (first.value === second.value) {
+                first.isMatched = true;
+                second.isMatched = true;
+                matchedCount++;
+                flippedCards = [];
+                lockBoard = false;
+                updateHUD();
+
+                if (matchedCount === TOTAL_PAIRS) {
+                    winGame();
+                }
+            } else {
+                setTimeout(() => {
+                    flipCard(first, false);
+                    flipCard(second, false);
+                    flippedCards = [];
+                    lockBoard = false;
+                }, 700);
+            }
+        }
+
+        // ---------- HUD / timer ----------
+        function updateHUD() {
+            document.getElementById('moves-count').textContent = moves;
+            document.getElementById('matches-count').textContent = `${matchedCount} / ${TOTAL_PAIRS}`;
+        }
+
+        function startTimer() {
+            timerInterval = setInterval(() => {
+                secondsElapsed++;
+                document.getElementById('timer-count').textContent = `${secondsElapsed}s`;
+            }, 1000);
+        }
+
+        function winGame() {
+            clearInterval(timerInterval);
+            document.getElementById('win-moves').textContent = moves;
+            document.getElementById('win-time').textContent = secondsElapsed;
+            document.getElementById('win-banner').classList.remove('d-none');
+        }
+
+        function restartGame() {
+            buildBoard();
+        }
+
+        // ---------- Helpers ----------
+        function shuffle(array) {
+            const arr = array.slice();
+            for (let i = arr.length - 1; i > 0; i--) {
+                const j = Math.floor(Math.random() * (i + 1));
+                [arr[i], arr[j]] = [arr[j], arr[i]];
+            }
+            return arr;
+        }
+
+        function easeInOutQuad(t) {
+            return t < 0.5 ? 2 * t * t : -1 + (4 - 2 * t) * t;
+        }
+
+        // ---------- Render loop ----------
+        function animate() {
+            requestAnimationFrame(animate);
+            renderer.render(scene, camera);
+        }
+
+        function onWindowResize() {
+            camera.aspect = container.clientWidth / container.clientHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(container.clientWidth, container.clientHeight);
+        }
+
+        init();
+    </script>
+
+</body>
+</html>
